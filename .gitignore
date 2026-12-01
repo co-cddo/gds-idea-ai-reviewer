@@ -54,3 +54,6 @@ cdk.context.json
 # Tech debt scan outputs
 scripts/techdebt/outputs/
 scripts/techdebt/repos.txt
+# AI review feedback scrape and analysis outputs
+feedback.json
+feedback_analysis/
