@@ -3,7 +3,6 @@ import asyncio
 import pytest
 
 from ai_reviewer.techdebt.history import (
-    HISTORY_ISSUES,
     HISTORY_SCAN_LIMIT,
     decode_payload,
     encode_payload,
@@ -52,7 +51,7 @@ def test_history_ignores_prs_unmarked_other_authors_and_failure_issues():
         ]
     )
     history = _load(github)
-    assert [e.issue for e in history.entries] == [5]
+    assert history.previous.issue == 5
     assert history.previous.payload == good
     assert history.warnings == []
 
@@ -65,7 +64,7 @@ def test_unreadable_payload_warns_and_falls_back_to_an_older_one():
         ]
     )
     history = _load(github)
-    assert [e.issue for e in history.entries] == [5]
+    assert history.previous.issue == 5
     assert len(history.warnings) == 1 and "#7" in history.warnings[0]
 
 
@@ -74,18 +73,16 @@ def test_only_unreadable_payloads_means_first_run_with_a_warning():
     assert history.previous is None and len(history.warnings) == 1
 
 
-def test_history_stops_after_enough_valid_payloads():
+def test_history_uses_only_the_newest_valid_payload():
     issues = [report_issue(100 - i, make_payload(f"2026-0{i + 1}-01")) for i in range(6)]
-    history = _load(FakeGitHub(issues))
-    assert len(history.entries) == HISTORY_ISSUES
-    assert [e.issue for e in history.entries] == [100, 99, 98]
+    assert _load(FakeGitHub(issues)).previous.issue == 100
 
 
 def test_history_pages_through_unrelated_issues_up_to_the_scan_limit():
     noise = [issue_json(500 - i, "unrelated") for i in range(25)]
     github = FakeGitHub([*noise, report_issue(7, make_payload("2026-10-03"))])
     history = _load(github)
-    assert [e.issue for e in history.entries] == [7]
+    assert history.previous.issue == 7
     pages = [r.url.params["page"] for r in github.requests if r.url.path.endswith("/issues")]
     assert pages == ["1", "2", "3"]
 

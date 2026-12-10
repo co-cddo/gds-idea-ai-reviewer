@@ -7,12 +7,11 @@ fact.
 """
 
 import json
-from dataclasses import dataclass
 from importlib.resources import files
 from typing import get_args
 
 from pydantic import BaseModel
-from pydantic_ai import Agent, ModelRetry, PromptedOutput, RunContext
+from pydantic_ai import Agent, PromptedOutput
 from pydantic_ai.models import Model
 
 from ai_reviewer.techdebt.history import (
@@ -22,19 +21,15 @@ from ai_reviewer.techdebt.history import (
     Match,
     Payload,
     PayloadFinding,
-    SampleChange,
     Verdict,
 )
 from ai_reviewer.techdebt.scan import Category
-
-COMPARE_RETRIES = 1
-MIN_SAMPLE_OVERLAP = 0.7
 
 KNOWN_CATEGORIES = frozenset(get_args(Category))
 
 
 class ComparisonOutput(BaseModel):
-    """What the comparison model returns. Python adds ``new_ids``, ``sample`` and ``warnings``."""
+    """What the comparison model returns. Python adds ``new_ids`` and ``warnings``."""
 
     overall: Verdict
     overall_reasoning: str
@@ -42,44 +37,10 @@ class ComparisonOutput(BaseModel):
     matches: list[Match]
 
 
-@dataclass
-class AllowedIds:
-    """The ids the model may use, passed to the output validator as run dependencies."""
-
-    previous: frozenset[str]
-    current: frozenset[str]
-
-
-def id_problems(output: ComparisonOutput, allowed: AllowedIds) -> list[str]:
-    """List every id in ``output`` that is not in the set it must come from."""
-    problems = []
-    for match in output.matches:
-        if match.previous_id not in allowed.previous:
-            problems.append(f"previous_id {match.previous_id!r} is not an id from previous_findings")
-        if match.current_id is not None and match.current_id not in allowed.current:
-            problems.append(f"current_id {match.current_id!r} is not an id from current_findings")
-    return problems
-
-
 def make_comparer(model: Model) -> Agent:
-    """Create the comparison agent. It has no tools and retries once when it uses an unknown id."""
+    """Create the comparison agent. It has no tools; ``verify`` checks whatever ids it returns."""
     prompt = files("ai_reviewer.prompts").joinpath("techdebt_compare.md").read_text(encoding="utf-8")
-    agent: Agent = Agent(
-        model,
-        instructions=prompt,
-        deps_type=AllowedIds,
-        output_type=PromptedOutput(ComparisonOutput),
-        retries=COMPARE_RETRIES,
-    )
-
-    @agent.output_validator
-    def check_ids(ctx: RunContext[AllowedIds], output: ComparisonOutput) -> ComparisonOutput:
-        problems = id_problems(output, ctx.deps)
-        if problems:
-            raise ModelRetry("Fix these ids and answer again: " + "; ".join(problems))
-        return output
-
-    return agent
+    return Agent(model, instructions=prompt, output_type=PromptedOutput(ComparisonOutput))
 
 
 def _finding_view(finding: PayloadFinding) -> dict:
@@ -87,14 +48,14 @@ def _finding_view(finding: PayloadFinding) -> dict:
     return finding.model_dump(exclude={"first_scanned"})
 
 
-def build_input(previous: Payload, current: Payload, earlier: list[Payload]) -> str:
-    """Build the comparison's input: both finding lists, the files read now and older counts."""
+def build_input(previous: Payload, current: Payload) -> str:
+    """Build the comparison's input: both finding lists and the files each scan read."""
     return json.dumps(
         {
             "previous_findings": [_finding_view(f) for f in previous.findings],
             "current_findings": [_finding_view(f) for f in current.findings],
+            "previous_files_examined": previous.files_examined,
             "current_files_examined": current.files_examined,
-            "earlier_counts": [{"date": p.date, **p.counts.model_dump()} for p in earlier],
         },
         indent=2,
     )
@@ -105,7 +66,7 @@ def verify(output: ComparisonOutput, previous: HistoryEntry, current: Payload) -
 
     Matches that name an unknown or repeated previous id are dropped. A ``persisting`` claim that does
     not point at a distinct current finding, and a ``resolved`` claim for a file this scan did not read,
-    become ``not_rechecked``. A ``persisting`` match whose paths differ is kept with a warning. Previous
+    become ``not_rechecked``. Previous
     findings the model skipped become ``not_rechecked``. Every adjustment is counted in a warning.
     """
     prev_by_id = {f.id: f for f in previous.payload.findings}
@@ -132,12 +93,6 @@ def verify(output: ComparisonOutput, previous: HistoryEntry, current: Payload) -
                 status, current_id = "not_rechecked", None
             else:
                 used_current.add(current_id)
-                if cur_by_id[current_id].path != prev.path:
-                    adjusted += 1
-                    warnings.append(
-                        f"{prev.id} ({prev.path or 'repo-wide'}) was matched to {current_id} "
-                        f"({cur_by_id[current_id].path or 'repo-wide'}): the paths differ, so the match is doubtful."
-                    )
         elif status == "resolved":
             if current_id is not None or prev.path not in current_files:
                 adjusted += 1
@@ -154,37 +109,17 @@ def verify(output: ComparisonOutput, previous: HistoryEntry, current: Payload) -
             )
 
     categories = [c for c in output.categories if c.category in KNOWN_CATEGORIES]
-    previous_files = previous.payload.files_examined
-    kept = len(set(previous_files) & current_files)
-    overlap = kept / len(previous_files) if previous_files else 0.0
-    sample = SampleChange(
-        kept=kept,
-        added=len(current_files - set(previous_files)),
-        dropped=len(set(previous_files) - current_files),
-        overlap=round(overlap, 3),
-    )
-    overall: Verdict = output.overall
-    if overlap < MIN_SAMPLE_OVERLAP:
-        overall = "unclear"
-        categories = [c.model_copy(update={"verdict": "unclear"}) for c in categories]
-        warnings.append(
-            f"The sample changed too much to compare ({kept} of {len(previous_files)} earlier files were read "
-            "again), so no better or worse verdict is given."
-        )
     if adjusted:
-        warnings.append(
-            f"{adjusted} of {len(output.matches)} matches were dropped, downgraded or flagged by verification."
-        )
+        warnings.append(f"{adjusted} of {len(output.matches)} matches were dropped or downgraded by verification.")
 
     return Comparison(
         previous_issue=previous.issue,
         previous_date=previous.payload.date,
-        overall=overall,
+        overall=output.overall,
         overall_reasoning=output.overall_reasoning,
         categories=categories,
         matches=matches,
         new_ids=[f.id for f in current.findings if f.id not in used_current],
-        sample=sample,
         warnings=warnings,
     )
 
@@ -199,15 +134,7 @@ def apply_first_scanned(current: Payload, previous: Payload) -> None:
             cur_by_id[match.current_id].first_scanned = prev_by_id[match.previous_id].first_scanned
 
 
-async def compare(comparer: Agent, previous: HistoryEntry, current: Payload, earlier: list[Payload]) -> Comparison:
-    """Run the comparison model and verify its answer.
-
-    Raises:
-        pydantic_ai.exceptions.UnexpectedModelBehavior: If the model still uses unknown ids after its retry.
-    """
-    allowed = AllowedIds(
-        previous=frozenset(f.id for f in previous.payload.findings),
-        current=frozenset(f.id for f in current.findings),
-    )
-    result = await comparer.run(build_input(previous.payload, current, earlier), deps=allowed)
+async def compare(comparer: Agent, previous: HistoryEntry, current: Payload) -> Comparison:
+    """Run the comparison model and verify its answer."""
+    result = await comparer.run(build_input(previous.payload, current))
     return verify(result.output, previous, current)

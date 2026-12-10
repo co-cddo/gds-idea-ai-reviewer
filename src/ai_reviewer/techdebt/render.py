@@ -1,7 +1,7 @@
-"""Turn a payload into an issue body and follow-up comments within GitHub's size limit.
+"""Turn a payload into an issue body within GitHub's size limit.
 
-The payload is always in the body. Findings that do not fit the body's remaining budget go to
-comments, in the same order.
+The payload is always in the body. Findings that do not fit the body's remaining budget are left out
+of the table but stay in the payload.
 """
 
 import datetime as dt
@@ -9,10 +9,10 @@ from collections import Counter
 
 from ai_reviewer.techdebt.history import Payload, PayloadFinding, encode_payload
 
-BODY_BUDGET = 60_000
-COMMENT_BUDGET = 60_000  # GitHub's limit is 65,536 characters for a body and for a comment
+BODY_BUDGET = 60_000  # GitHub's limit is 65,536 characters for an issue body
 
 _SEVERITY_RANK = {"critical": 0, "suggestion": 1, "nit": 2}
+_OMITTED_ROOM = 200  # space kept for the "N more findings" line
 _TABLE_HEADER = "| Id | Severity | Category | Where | Finding | First scanned |\n|---|---|---|---|---|---|\n"
 
 
@@ -71,9 +71,6 @@ def _comparison_section(payload: Payload) -> str:
         "",
         f"New: {len(comparison.new_ids)}, resolved: {statuses['resolved']}, persisting: {statuses['persisting']}, "
         f"not rechecked: {statuses['not_rechecked']}.",
-        "",
-        f"Files read: {comparison.sample.kept} in both scans, {comparison.sample.added} added, "
-        f"{comparison.sample.dropped} dropped ({comparison.sample.overlap:.0%} overlap).",
     ]
     if comparison.categories:
         lines += ["", "| Category | Verdict | Why |", "|---|---|---|"]
@@ -92,16 +89,16 @@ def _comparison_section(payload: Payload) -> str:
     return "\n".join(lines) + "\n"
 
 
-def render(payload: Payload, notices: list[str] | None = None) -> tuple[str, list[str]]:
-    """Render the issue body and any overflow comments.
+def render(payload: Payload, notices: list[str] | None = None) -> str:
+    """Render the issue body.
 
     Args:
         payload: The scan to show; its encoded form is appended to the body.
         notices: Extra warnings (for example unreadable earlier issues) shown with the comparison's own.
 
     Returns:
-        Tuple of (body, comments). The body is within ``BODY_BUDGET`` unless the fixed text and payload
-        alone exceed it. Each comment is within ``COMMENT_BUDGET``. No comments if everything fits.
+        The body, within ``BODY_BUDGET`` unless the fixed text and payload alone exceed it. Findings
+        that do not fit are listed in the payload only, and the body says how many.
     """
     warnings = [*(notices or []), *(payload.comparison.warnings if payload.comparison else [])]
     head = [
@@ -126,32 +123,19 @@ def render(payload: Payload, notices: list[str] | None = None) -> tuple[str, lis
     tail = "\n" + encode_payload(payload) + "\n"
 
     rows = [_row(f, payload) for f in _ordered(payload)]
-    more_note = "\nMore findings follow in the comments below.\n"
-    budget = BODY_BUDGET - len(head_text) - len(findings_heading) - len(_TABLE_HEADER) - len(tail) - len(more_note)
-    in_body, used = [], 0
+    budget = BODY_BUDGET - len(head_text) - len(findings_heading) - len(_TABLE_HEADER) - len(tail) - _OMITTED_ROOM
+    shown, used = [], 0
     for row in rows:
         if used + len(row) > budget:
             break
-        in_body.append(row)
+        shown.append(row)
         used += len(row)
-    rest = rows[len(in_body) :]
 
     body = head_text + findings_heading
-    body += (_TABLE_HEADER + "".join(in_body)) if in_body else ("No findings.\n" if not rows else "")
-    if rest:
-        body += more_note
-    body += tail
-
-    comments: list[str] = []
-    chunk: list[str] = []
-    size = 0
-    heading = "Findings, continued\n\n"
-    for row in rest:
-        if chunk and size + len(row) > COMMENT_BUDGET - len(heading) - len(_TABLE_HEADER):
-            comments.append(heading + _TABLE_HEADER + "".join(chunk))
-            chunk, size = [], 0
-        chunk.append(row)
-        size += len(row)
-    if chunk:
-        comments.append(heading + _TABLE_HEADER + "".join(chunk))
-    return body, comments
+    if shown:
+        body += _TABLE_HEADER + "".join(shown)
+    elif not rows:
+        body += "No findings.\n"
+    if len(shown) < len(rows):
+        body += f"\n{len(rows) - len(shown)} more findings do not fit here; they are in the hidden payload below.\n"
+    return body + tail

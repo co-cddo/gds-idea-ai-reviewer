@@ -15,7 +15,6 @@ from pydantic import BaseModel, ValidationError
 from ai_reviewer.techdebt.issues import REVIEW_LABEL, iter_issues
 
 SCHEMA_VERSION = 1
-HISTORY_ISSUES = 3
 HISTORY_SCAN_LIMIT = 30
 
 PAYLOAD_MARKER = "<!-- ai-reviewer:techdebt-payload "
@@ -63,15 +62,6 @@ class CategoryJudgement(BaseModel):
     reasoning: str
 
 
-class SampleChange(BaseModel):
-    """How much the set of files examined changed between two scans."""
-
-    kept: int
-    added: int
-    dropped: int
-    overlap: float
-
-
 class Comparison(BaseModel):
     """The verified comparison with the previous scan."""
 
@@ -82,7 +72,6 @@ class Comparison(BaseModel):
     categories: list[CategoryJudgement]
     matches: list[Match]
     new_ids: list[str]
-    sample: SampleChange
     warnings: list[str]
 
 
@@ -146,23 +135,18 @@ class HistoryEntry:
 
 @dataclass
 class History:
-    """Earlier scans, newest first, and warnings about issues that could not be read."""
+    """The newest earlier scan (None on a first run) and warnings about issues that could not be read."""
 
-    entries: list[HistoryEntry] = field(default_factory=list)
+    previous: HistoryEntry | None = None
     warnings: list[str] = field(default_factory=list)
-
-    @property
-    def previous(self) -> HistoryEntry | None:
-        """The newest valid scan, or None on a first run."""
-        return self.entries[0] if self.entries else None
 
 
 async def load_history(client: httpx.AsyncClient, repo: str, bot_login: str) -> History:
-    """Read earlier scans from ``repo``'s issues.
+    """Read the previous scan from ``repo``'s issues.
 
-    Looks at no more than ``HISTORY_SCAN_LIMIT`` issues and stops after ``HISTORY_ISSUES`` valid
-    payloads. Pull requests, issues by anyone but ``bot_login`` and issues with no payload marker are
-    skipped silently. An issue with the marker but an unreadable payload is skipped with a warning.
+    Looks at no more than ``HISTORY_SCAN_LIMIT`` issues and stops at the first valid payload. Pull
+    requests, issues by anyone but ``bot_login`` and issues with no payload marker are skipped
+    silently. An issue with the marker but an unreadable payload is skipped with a warning.
     """
     history = History()
     async for issue in iter_issues(client, repo, labels=REVIEW_LABEL, state="all", limit=HISTORY_SCAN_LIMIT):
@@ -173,9 +157,7 @@ async def load_history(client: httpx.AsyncClient, repo: str, bot_login: str) -> 
         except ValueError as exc:
             history.warnings.append(f"Issue #{issue['number']} has a tech debt payload that could not be read: {exc}")
             continue
-        if payload is None:
-            continue
-        history.entries.append(HistoryEntry(issue=issue["number"], payload=payload))
-        if len(history.entries) >= HISTORY_ISSUES:
+        if payload is not None:
+            history.previous = HistoryEntry(issue=issue["number"], payload=payload)
             break
     return history

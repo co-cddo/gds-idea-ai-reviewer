@@ -186,37 +186,15 @@ def test_an_issue_created_without_the_label_fails_the_run():
     assert _run(github, _scanner(_scan_output("src/a.py"), reads=("src/a.py",))) == 1
 
 
-def test_a_failed_overflow_comment_only_warns(monkeypatch, capsys):
-    monkeypatch.setattr(entry, "render", lambda payload, notices=None: ("body", ["more 1", "more 2"]))
-    github = FakeGitHub(fail_comments=True)
-    assert _run(github, _scanner(_scan_output("src/a.py"), reads=("src/a.py",))) == 0
-    assert len(github.created) == 1
-    assert "could not post overflow comment" in capsys.readouterr().err
-
-
-def test_overflow_comments_go_on_the_new_issue(monkeypatch):
-    monkeypatch.setattr(entry, "render", lambda payload, notices=None: ("body", ["more 1", "more 2"]))
-    github = FakeGitHub()
-    assert _run(github, _scanner(_scan_output("src/a.py"), reads=("src/a.py",))) == 0
-    assert github.comments == [(101, "more 1"), (101, "more 2")]
-
-
-def test_comparison_with_unknown_ids_is_retried_once_then_succeeds():
+def test_a_comparison_with_unknown_ids_is_verified_not_retried():
     github = FakeGitHub([_previous_issue()])
     bad = _comparison([{"previous_id": "nope", "current_id": None, "status": "resolved", "reasoning": "r"}])
-    good = _comparison([_persisting("T1", "T1")])
     seen: list = []
-    code = _run(github, _scanner(_scan_output("src/a.py"), reads=("src/a.py",)), _comparer([bad, good], seen))
-    assert code == 0
-    assert len(seen) == 2
-
-
-def test_comparison_that_stays_invalid_fails_the_run_with_a_failure_issue():
-    github = FakeGitHub([_previous_issue()])
-    bad = _comparison([{"previous_id": "nope", "current_id": None, "status": "resolved", "reasoning": "r"}])
-    code = _run(github, _scanner(_scan_output("src/a.py"), reads=("src/a.py",)), _comparer([bad, bad, bad]))
-    assert code == 1
-    assert [c["title"] for c in github.created] == ["Tech debt scan failed 2026-12"]
+    code = _run(github, _scanner(_scan_output("src/a.py"), reads=("src/a.py",)), _comparer([bad], seen))
+    assert code == 0 and len(seen) == 1
+    payload = decode_payload(github.created[0]["body"])
+    assert payload.comparison.matches[0].status == "not_rechecked"  # the old finding was never matched
+    assert any("Dropped a match" in w for w in payload.comparison.warnings)
 
 
 def test_a_run_only_reads_and_creates_issues_and_comments():

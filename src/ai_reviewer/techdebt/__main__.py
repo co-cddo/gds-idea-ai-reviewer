@@ -82,21 +82,10 @@ async def build_payload(settings: Settings, client: httpx.AsyncClient, scanner: 
     return payload, messages
 
 
-async def post_report(client: httpx.AsyncClient, repo: str, title: str, body: str, comments: list[str]) -> None:
-    """Create the report issue, then its overflow comments; a failed comment only warns."""
-    issue = await create_issue(client, repo, title, body)
-    print(f"Created issue #{issue['number']}: {title}")
-    for index, comment in enumerate(comments, start=1):
-        try:
-            await create_comment(client, repo, issue["number"], comment)
-        except httpx.HTTPError as exc:
-            print(f"Warning: could not post overflow comment {index} of {len(comments)}: {exc}", file=sys.stderr)
-
-
 async def run_report(settings: Settings, client: httpx.AsyncClient, scanner: Agent, comparer: Agent, today: str) -> int:
     """Do the whole scan-compare-publish run, raising on any failure."""
     history = await load_history(client, settings.repo, settings.bot_login)
-    if any(entry.payload.date == today for entry in history.entries):
+    if history.previous and history.previous.payload.date == today:
         print(
             f"Error: a tech debt scan for {settings.repo} already ran on {today} (UTC). "
             "Running it twice in a day only adds cost; try again tomorrow.",
@@ -109,11 +98,11 @@ async def run_report(settings: Settings, client: httpx.AsyncClient, scanner: Age
         settings, client, scanner, previous.payload.files_examined if previous else None, today
     )
     if previous:
-        payload.comparison = await compare(comparer, previous, payload, [e.payload for e in history.entries[1:]])
+        payload.comparison = await compare(comparer, previous, payload)
         apply_first_scanned(payload, previous.payload)
 
-    body, comments = render(payload, notices=history.warnings)
-    await post_report(client, settings.repo, report_title(today), body, comments)
+    issue = await create_issue(client, settings.repo, report_title(today), render(payload, notices=history.warnings))
+    print(f"Created issue #{issue['number']}: {report_title(today)}")
 
     cost = estimate_cost(messages)
     if cost is not None:

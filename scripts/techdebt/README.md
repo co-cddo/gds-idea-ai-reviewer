@@ -2,6 +2,8 @@
 
 Runs the AI reviewer's guidance over whole repositories (read-only, nothing is posted to GitHub) and summarises the concerns that recur across them. Results go to `scripts/techdebt/outputs/` (git-ignored): `repos/<owner>__<repo>.md`, `per_repo.jsonl` and `report.md`.
 
+The monthly, single-repo scan that writes a GitHub issue is a different entrypoint (`python -m ai_reviewer.techdebt`, see `docs/specs/02-monthly-techdebt-issue.md`). This script shares its scanner code and prompt (`src/ai_reviewer/prompts/techdebt_scan.md`) but never writes to GitHub.
+
 ## Prerequisites
 
 - Docker running (the GitHub MCP server runs as a container; the first run pulls the image).

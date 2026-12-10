@@ -1,6 +1,6 @@
 from ai_reviewer.techdebt import render as render_module
-from ai_reviewer.techdebt.history import Comparison, Match, SampleChange, decode_payload
-from ai_reviewer.techdebt.render import COMMENT_BUDGET, failure_title, render, report_title
+from ai_reviewer.techdebt.history import Comparison, Match, decode_payload
+from ai_reviewer.techdebt.render import BODY_BUDGET, failure_title, render, report_title
 from tests.techdebt_support import make_payload, pfinding
 
 
@@ -16,8 +16,7 @@ def _comparison(**kwargs):
             Match(previous_id="2026-11-03/T2", current_id=None, status="resolved", reasoning="r"),
         ],
         new_ids=["2026-12-10/T2"],
-        sample=SampleChange(kept=2, added=1, dropped=0, overlap=1.0),
-        warnings=["3 of 12 matches were dropped, downgraded or flagged by verification."],
+        warnings=["3 of 12 matches were dropped or downgraded by verification."],
     )
     return Comparison(**{**base, **kwargs})
 
@@ -29,8 +28,7 @@ def test_titles_use_the_month():
 
 def test_first_run_has_no_comparison_section_and_explains_the_date():
     payload = make_payload("2026-12-10", [pfinding("2026-12-10/T1")])
-    body, comments = render(payload)
-    assert comments == []
+    body = render(payload)
     assert "Compared with" not in body and "first scan" in body
     assert decode_payload(body) == payload
 
@@ -42,7 +40,7 @@ def test_comparison_shows_counts_warnings_and_orders_new_before_persisting():
         pfinding("2026-12-10/T3", severity="critical"),
     ]
     payload = make_payload("2026-12-10", findings, comparison=_comparison())
-    body, _ = render(payload, notices=["Issue #7 could not be read."])
+    body = render(payload, notices=["Issue #7 could not be read."])
     assert "New: 1, resolved: 1, persisting: 1, not rechecked: 0." in body
     assert "3 of 12 matches were dropped" in body and "Issue #7 could not be read." in body
     assert body.index("| T3 |") < body.index("| T2 |") < body.index("| T1 |")  # critical, new, persisting
@@ -52,31 +50,22 @@ def test_comparison_shows_counts_warnings_and_orders_new_before_persisting():
 
 def test_pipes_and_newlines_in_summaries_do_not_break_the_table():
     payload = make_payload("2026-12-10", [pfinding("2026-12-10/T1", summary="a | b\nc")])
-    body, _ = render(payload)
+    body = render(payload)
     assert "a \\| b c" in body
 
 
-def test_an_oversized_report_keeps_the_payload_in_the_body_and_overflows_into_comments(monkeypatch):
+def test_an_oversized_report_keeps_the_payload_and_says_how_many_rows_it_left_out(monkeypatch):
     monkeypatch.setattr(render_module, "BODY_BUDGET", 25_000)
-    monkeypatch.setattr(render_module, "COMMENT_BUDGET", 3_000)
     findings = [pfinding(f"2026-12-10/T{i}", summary="word " * 100) for i in range(1, 31)]
     payload = make_payload("2026-12-10", findings)
-    body, comments = render_module.render(payload)
-    assert len(body) <= 25_000 and decode_payload(body) == payload
-    assert comments and all(len(c) <= 3_000 for c in comments)
-    shown = body.count("| word") + sum(c.count("| word") for c in comments)
-    assert shown == 30
-    assert "More findings follow" in body
-    ids = [
-        int(line.split("|")[1].strip()[1:])
-        for text in [body, *comments]
-        for line in text.splitlines()
-        if line.startswith("| T") and line[3].isdigit()
-    ]
-    assert ids == list(range(1, 31))  # same order throughout
+    body = render_module.render(payload)
+    shown = body.count("| word")
+    assert len(body) <= 25_000 and 0 < shown < 30
+    assert f"{30 - shown} more findings do not fit here" in body
+    assert decode_payload(body) == payload  # every finding is still in the payload
 
 
-def test_a_report_that_fits_posts_no_comments():
-    payload = make_payload("2026-12-10", [pfinding(f"2026-12-10/T{i}") for i in range(1, 41)])
-    body, comments = render(payload)
-    assert comments == [] and len(body) < COMMENT_BUDGET
+def test_a_full_scan_fits_the_body_budget():
+    findings = [pfinding(f"2026-12-10/T{i}", summary="x" * 600) for i in range(1, 41)]
+    body = render(make_payload("2026-12-10", findings))
+    assert len(body) < BODY_BUDGET and "do not fit here" not in body

@@ -81,13 +81,12 @@ def report_issue(number: int, payload: Payload, **kwargs) -> dict:
 class FakeGitHub:
     """Records every request and answers the few endpoints a run uses."""
 
-    def __init__(self, issues: list[dict] | None = None, *, drop_label: bool = False, fail_comments: bool = False):
+    def __init__(self, issues: list[dict] | None = None, *, drop_label: bool = False):
         self.issues = issues or []
         self.requests: list[httpx.Request] = []
         self.created: list[dict] = []
         self.comments: list[tuple[int, str]] = []
         self.drop_label = drop_label
-        self.fail_comments = fail_comments
         self.fail_issue_creation = False
         self.next_number = 100
 
@@ -112,8 +111,6 @@ class FakeGitHub:
             self.created.append(data)
             return httpx.Response(201, json={"number": self.next_number, "labels": labels})
         if request.method == "POST" and path.endswith("/comments"):
-            if self.fail_comments:
-                return httpx.Response(500, json={})
             self.comments.append((int(path.split("/")[-2]), json.loads(request.content)["body"]))
             return httpx.Response(201, json={})
         return httpx.Response(404, json={})

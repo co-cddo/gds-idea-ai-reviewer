@@ -1,16 +1,10 @@
-import asyncio
-
-import pytest
-from pydantic_ai.exceptions import UnexpectedModelBehavior
 from pydantic_ai.messages import ModelResponse, TextPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from ai_reviewer.techdebt.compare import (
-    MIN_SAMPLE_OVERLAP,
     ComparisonOutput,
     apply_first_scanned,
     build_input,
-    compare,
     make_comparer,
     verify,
 )
@@ -61,7 +55,6 @@ def test_a_clean_comparison_passes_through_with_python_computed_fields():
     assert result.new_ids == [f"{CUR_DATE}/T2"]
     assert result.warnings == []
     assert (result.previous_issue, result.previous_date, result.overall) == (5, PREV_DATE, "better")
-    assert (result.sample.kept, result.sample.added, result.sample.dropped, result.sample.overlap) == (3, 0, 0, 1.0)
 
 
 def test_unknown_or_repeated_previous_ids_are_dropped_and_skipped_findings_not_rechecked():
@@ -79,7 +72,7 @@ def test_unknown_or_repeated_previous_ids_are_dropped_and_skipped_findings_not_r
         ("T3", "not_rechecked"),
     ]
     assert sum("Dropped a match" in w for w in result.warnings) == 2
-    assert result.warnings[-1] == "2 of 3 matches were dropped, downgraded or flagged by verification."
+    assert result.warnings[-1] == "2 of 3 matches were dropped or downgraded by verification."
 
 
 def test_persisting_needs_a_real_unshared_current_finding():
@@ -96,14 +89,6 @@ def test_persisting_needs_a_real_unshared_current_finding():
     assert result.matches[1].current_id is None
     assert result.new_ids == []
     assert "2 of 3 matches" in result.warnings[-1]
-
-
-def test_persisting_with_a_different_path_is_kept_with_a_warning():
-    current = _current(findings=[pfinding(f"{CUR_DATE}/T1", path="src/other.py")])
-    result = verify(_output([_match("T1", "T1", "persisting")]), _previous(), current)
-    assert result.matches[0].status == "persisting"
-    assert any("src/a.py" in w and "src/other.py" in w and "T1" in w for w in result.warnings)
-    assert "1 of 1 matches" in result.warnings[-1]
 
 
 def test_resolved_needs_the_file_to_have_been_read_this_time():
@@ -126,16 +111,6 @@ def test_unknown_categories_are_dropped():
     assert [c.category for c in result.categories] == ["docstrings"]
 
 
-def test_low_sample_overlap_forces_unclear_verdicts():
-    files = [f"src/new{i}.py" for i in range(3)] + ["src/a.py"]
-    result = verify(_output([_match("T1", "T1", "persisting")], overall="worse"), _previous(), _current(files=files))
-    assert result.sample.overlap < MIN_SAMPLE_OVERLAP
-    assert result.overall == "unclear" and all(c.verdict == "unclear" for c in result.categories)
-    assert result.overall_reasoning == "why" and result.categories[0].reasoning == "x"
-    assert any("sample changed too much" in w for w in result.warnings)
-    assert (result.sample.kept, result.sample.added, result.sample.dropped) == (1, 3, 2)
-
-
 def test_first_scanned_is_carried_over_only_through_verified_matches():
     out = _output([_match("T1", "T1", "persisting"), _match("T2", "T9", "persisting")])
     current = _current(
@@ -150,11 +125,9 @@ def test_first_scanned_is_carried_over_only_through_verified_matches():
     assert [f.first_scanned for f in current.findings] == ["2026-09-01", CUR_DATE]
 
 
-def test_model_input_has_no_first_scanned_and_counts_of_earlier_scans():
-    previous, current = _previous(), _current()
-    data = build_input(previous.payload, current, [make_payload("2026-10-01")])
+def test_model_input_has_no_first_scanned():
+    data = build_input(_previous().payload, _current())
     assert "first_scanned" not in data and "2026-09-01" not in data
-    assert '"earlier_counts"' in data and "2026-10-01" in data
 
 
 def _comparer(replies: list[str], seen: list[AgentInfo] | None = None):
@@ -173,18 +146,3 @@ def _json(prev_id: str, cur_id: str | None = None, status="resolved") -> str:
     import json
 
     return json.dumps({"overall": "better", "overall_reasoning": "w", "categories": [], "matches": [match]})
-
-
-def test_an_unknown_id_is_retried_once_with_the_error_then_accepted():
-    seen: list = []
-    comparer = _comparer([_json(f"{CUR_DATE}/T1"), _json(f"{PREV_DATE}/T1")], seen)
-    result = asyncio.run(compare(comparer, _previous(), _current(), []))
-    assert len(seen) == 2
-    assert f"{CUR_DATE}/T1" in str(seen[1][-1])  # the validation error was passed back
-    assert result.matches[0].previous_id == f"{PREV_DATE}/T1"
-
-
-def test_a_second_bad_answer_raises():
-    comparer = _comparer([_json(f"{CUR_DATE}/T1"), _json(f"{CUR_DATE}/T1"), _json(f"{CUR_DATE}/T1")])
-    with pytest.raises(UnexpectedModelBehavior):
-        asyncio.run(compare(comparer, _previous(), _current(), []))
