@@ -16,6 +16,14 @@ from importlib.resources import files
 
 from pydantic_ai import FunctionToolset, RunContext
 
+# Added to every guidance render when there is no pull request (whole-repo scans). The guidance
+# documents are written for PR reviews; this tells the model how to read them for a scan.
+SCAN_NOTE = (
+    "Whole-repo scan: there is no pull request. Read 'the PR', 'the diff' and 'changed files' as the files "
+    "you sampled from the given ref, and ignore any instruction about posting reviews, inline comments, "
+    "diff line numbers or what is new in the PR."
+)
+
 _FRONTMATTER_RE = re.compile(r"\A---\n.*?\n---\n", re.DOTALL)
 
 
@@ -47,8 +55,9 @@ def make_review_tool(
     def guidance(ctx: RunContext, repository: str, pr_number: int | None = None) -> str:
         resource = files(package).joinpath(*prompt_file.split("/"))
         body = _strip_frontmatter(resource.read_text())
-        target = f"{repository} (whole-repo scan)" if pr_number is None else f"{repository} / PR #{pr_number}"
-        return f"Target: {target}\n\n{body}"
+        if pr_number is None:
+            return f"Target: {repository} (whole-repo scan)\n\n{SCAN_NOTE}\n\n{body}"
+        return f"Target: {repository} / PR #{pr_number}\n\n{body}"
 
     # # Set the function's identity so Pydantic AI uses the correct tool name
     # and description in the schema it sends to the LLM based on defined values. Otherwise every function

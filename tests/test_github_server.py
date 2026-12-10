@@ -5,6 +5,7 @@ from importlib.resources import files
 import pytest
 
 from ai_reviewer.github_server import GITHUB_TOOLS, get_github_server
+from ai_reviewer.techdebt.scan import SCAN_GITHUB_TOOLS, scan_prompt
 
 WRITE_TOOLS = {
     "create_or_update_file",
@@ -19,7 +20,7 @@ WRITE_TOOLS = {
 # Tool names that no longer exist in the upstream GitHub MCP server.
 REMOVED_TOOLS = ("get_pull_request_diff", "get_pull_request", *WRITE_TOOLS)
 
-ACTIVE_PROMPTS = ("agent_prompt.md", "agent_context.md")
+ACTIVE_PROMPTS = ("agent_prompt.md", "agent_context.md", "techdebt_scan.md", "techdebt_compare.md")
 
 
 def _transport():
@@ -65,3 +66,17 @@ def test_prompts_do_not_reference_unavailable_tools(prompt_file):
 
     for tool in REMOVED_TOOLS:
         assert tool not in text, f"{prompt_file} references unavailable tool {tool!r}"
+
+
+def test_scan_toolset_is_a_read_only_subset_of_the_allowlist():
+    assert set(SCAN_GITHUB_TOOLS) <= set(GITHUB_TOOLS)
+    assert not WRITE_TOOLS & set(SCAN_GITHUB_TOOLS)
+    assert "pull_request_review_write" not in SCAN_GITHUB_TOOLS
+
+
+def test_scan_prompt_names_only_tools_the_scan_has():
+    text = scan_prompt()
+    available = set(SCAN_GITHUB_TOOLS)
+    for tool in GITHUB_TOOLS:
+        if tool not in available:
+            assert tool not in text, f"scan prompt names {tool!r}, which the scan does not have"

@@ -29,76 +29,43 @@ import time
 from collections import Counter, defaultdict
 from decimal import Decimal
 from pathlib import Path
-from typing import Literal
 
 import httpx
-from pydantic import BaseModel
-from pydantic_ai import Agent, PromptedOutput
+from pydantic_ai import Agent
 from pydantic_ai.models import Model
-from pydantic_ai.models.bedrock import BedrockConverseModel, BedrockModelSettings
-from pydantic_ai.providers.bedrock import BedrockProvider
-from pydantic_ai.usage import UsageLimits
 
-from ai_reviewer import config
-from ai_reviewer.github_comments import GITHUB_API, TIMEOUT_SECONDS
 from ai_reviewer.github_server import get_github_server
 from ai_reviewer.run_report import collect_tool_calls, estimate_cost
+from ai_reviewer.techdebt.scan import (  # noqa: F401  (several names are re-exported for the script's tests)
+    DEFAULT_MAX_FILES,
+    DEFAULT_MODEL_ID,
+    DEFAULT_REGION,
+    MAX_REQUESTS_PER_REPO,
+    SCAN_GITHUB_TOOLS,
+    Category,
+    Finding,
+    RepoAccessError,
+    RepoScan,
+    Severity,
+    build_model,
+    build_query,
+    fetch_default_branch,
+    make_github_client,
+    make_scanner,
+    run_scan,
+)
 from ai_reviewer.tools import get_all_toolsets
 
 HERE = Path(__file__).resolve().parent
-PROMPT_FILE = HERE / "techdebt_prompt.md"
 DEFAULT_OUT_DIR = HERE / "outputs"
-DEFAULT_MODEL_ID = "anthropic.claude-sonnet-5-5"
-DEFAULT_REGION = "eu-west-2"
 DEFAULT_ORG = "co-cddo"
 DEFAULT_CONCURRENCY = 2
-DEFAULT_MAX_FILES = 25
-
-# Read-only subset of the GitHub MCP tools: a scan must never be able to post a review.
-SCAN_GITHUB_TOOLS = ("get_file_contents", "get_repository_tree")
-
-# A scan reads many files, so allow more model requests than pydantic-ai's default cap.
-MAX_REQUESTS_PER_REPO = 150
 
 # Limits on what the report writer is sent, so a large run does not overflow one request.
 MAX_PATTERNS_IN_REPORT = 60
 MAX_EXAMPLES_PER_PATTERN = 5
 
 REPO_RE = re.compile(r"^[\w.-]+/[\w.-]+$")
-
-Category = Literal[
-    "bug_security",
-    "overengineering",
-    "python_cleanliness",
-    "docstrings",
-    "docs_readme",
-    "cdk",
-    "dash",
-    "testing",
-    "dependencies",
-    "other",
-]
-Severity = Literal["critical", "suggestion", "nit"]
-
-
-class Finding(BaseModel):
-    """One tech-debt finding in a repository."""
-
-    category: Category
-    severity: Severity
-    path: str | None = None
-    summary: str
-    recurring_pattern: str
-    raised_by: str
-
-
-class RepoScan(BaseModel):
-    """The model's scan of one repository."""
-
-    stack: str
-    files_examined: list[str]
-    overall: str
-    findings: list[Finding]
 
 
 REPORT_INSTRUCTIONS = """\
@@ -170,35 +137,7 @@ def repo_filename(repo: str) -> str:
     return repo.replace("/", "__") + ".md"
 
 
-# --- Models and GitHub access ----------------------------------------------------------------
-
-
-def build_model(model_id: str, region: str, profile: str | None, inference_profile_arn: str | None) -> Model:
-    """Build the Bedrock model with the same settings the reviewer uses (thinking off)."""
-    provider_kwargs: dict = {"region_name": region}
-    if profile:
-        provider_kwargs["profile_name"] = profile
-    settings = BedrockModelSettings(
-        max_tokens=config.MAX_TOKENS,
-        bedrock_additional_model_requests_fields={"thinking": {"type": "between_tools"}},
-    )
-    if inference_profile_arn:
-        settings["bedrock_inference_profile"] = inference_profile_arn
-    return BedrockConverseModel(model_id, provider=BedrockProvider(**provider_kwargs), settings=settings)
-
-
-def make_scanner(model: Model, toolsets: list) -> Agent:
-    """Create the per-repo scan agent.
-
-    Uses prompted output (the model writes JSON as text) because Sonnet 5.5 with thinking set to
-    "between_tools" rejects the forced ``tool_choice`` that pydantic-ai's default tool output sends.
-    """
-    return Agent(
-        model,
-        instructions=PROMPT_FILE.read_text(encoding="utf-8"),
-        toolsets=toolsets,
-        output_type=PromptedOutput(RepoScan),
-    )
+# --- Report agent ----------------------------------------------------------------------------
 
 
 def make_reporter(model: Model) -> Agent:
@@ -206,46 +145,7 @@ def make_reporter(model: Model) -> Agent:
     return Agent(model, instructions=REPORT_INSTRUCTIONS, output_type=str)
 
 
-def make_github_client(token: str) -> httpx.AsyncClient:
-    """Create the HTTP client used to check repository access and find default branches."""
-    return httpx.AsyncClient(
-        base_url=GITHUB_API,
-        timeout=TIMEOUT_SECONDS,
-        headers={
-            "Authorization": f"Bearer {token}",
-            "Accept": "application/vnd.github+json",
-            "X-GitHub-Api-Version": "2022-11-28",
-        },
-    )
-
-
-class RepoAccessError(Exception):
-    """The token cannot read the repository (missing, no permission, or SSO not authorised)."""
-
-
-async def fetch_default_branch(client: httpx.AsyncClient, repo: str) -> str:
-    """Return the repo's default branch, failing early and clearly if the token cannot read it."""
-    response = await client.get(f"/repos/{repo}")
-    if response.status_code in (401, 403, 404):
-        raise RepoAccessError(
-            f"{repo} is not accessible with this token (HTTP {response.status_code}); "
-            "check the name, the token's access and SSO authorisation"
-        )
-    response.raise_for_status()
-    return response.json()["default_branch"]
-
-
 # --- Scanning --------------------------------------------------------------------------------
-
-
-def build_query(repo: str, ref: str, max_files: int) -> str:
-    """Build the per-repo user prompt."""
-    return (
-        f"Scan repository {repo} at ref {ref} for tech debt. Read at most {max_files} files from "
-        f"that ref, prioritising entrypoints, the largest modules and tests. Use the guidance tools "
-        f"that match what the repository contains (omit pr_number when calling them) and return the "
-        f"structured result."
-    )
 
 
 async def scan_repo(
@@ -262,22 +162,19 @@ async def scan_repo(
     """
     default_branch = await fetch_default_branch(client, repo)
     ref = ref or default_branch
-    result = await scanner.run(
-        build_query(repo, ref, max_files), usage_limits=UsageLimits(request_limit=MAX_REQUESTS_PER_REPO)
-    )
-    messages = result.all_messages()
+    scan, messages = await run_scan(scanner, repo, ref, max_files)
     tool_calls = Counter(collect_tool_calls(messages))
     record = {
         "key": repo,
         "repo": repo,
         "org": repo.split("/", 1)[0],
         "ref": ref,
-        "stack": result.output.stack,
-        "overall": result.output.overall,
-        "files_examined": result.output.files_examined,
+        "stack": scan.stack,
+        "overall": scan.overall,
+        "files_examined": scan.files_examined,
         "file_reads": tool_calls.get("get_file_contents", 0),
         "tool_calls": dict(tool_calls),
-        "findings": [finding.model_dump() for finding in result.output.findings],
+        "findings": [finding.model_dump() for finding in scan.findings],
     }
     return record, estimate_cost(messages)
 

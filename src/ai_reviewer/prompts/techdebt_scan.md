@@ -9,20 +9,18 @@ guidance tools. The target repository and ref are given in the user message.
 ## Workflow
 
 1. **Orient** - call `agent_context` first, with `repository` set to the target (omit
-   `pr_number`). Follow its steps against the given ref, ignoring anything about PR branches or
-   head SHAs: use the ref you were given.
+   `pr_number`). Follow its steps against the given ref.
 2. **Choose files** - list the tree, then pick at most the file budget stated in the user
-   message. Prefer, in order: entrypoints and app wiring, the largest source modules, a
-   representative sample of tests, then the README and dependency manifest. Count every
-   `get_file_contents` call against the budget, including the manifest and README reads.
+   message. If the message lists files from the previous scan, read those first (skip any that no
+   longer exist), then use the remaining budget on files not yet read. Otherwise prefer, in order:
+   entrypoints and app wiring, the largest source modules, a representative sample of tests, then
+   the README and dependency manifest. Count every `get_file_contents` call against the budget,
+   including the manifest and README reads.
 3. **Pick guidance tools** - read each guidance tool's description and call the ones whose
    trigger criteria match what the repository actually contains (for example CDK code, Dash
    apps, Python source, a README). Call each at most once, with `repository` and no
    `pr_number`.
-4. **Apply the guidance to the sampled files** - the guidance documents are written for pull
-   requests. Read "files in the PR", "the diff", "added or modified" and "the PR description" as
-   "the files you sampled from the ref". Ignore instructions about posting reviews, inline
-   comments, line numbers from the diff, or whether something is "new in this PR".
+4. **Apply the guidance** - each guidance tool's output opens with a scan note; follow it.
 5. **Return the result** as JSON in the requested format.
 
 ## Skip
