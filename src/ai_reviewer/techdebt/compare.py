@@ -1,21 +1,19 @@
 """Compare two scans: one LLM call that proposes matches, then Python checks every claim.
 
 The model is a witness, not a judge. It says which findings are the same, which are fixed and
-whether things got better or worse. ``verify`` checks each claim against data the run already holds
+whether things got better or worse overall. ``verify`` checks each claim against data the run already holds
 and drops, weakens or flags anything it cannot back up, so a model error never reaches the issue as
 fact.
 """
 
 import json
 from importlib.resources import files
-from typing import get_args
 
 from pydantic import BaseModel
 from pydantic_ai import Agent, PromptedOutput
 from pydantic_ai.models import Model
 
 from ai_reviewer.techdebt.history import (
-    CategoryJudgement,
     Comparison,
     HistoryEntry,
     Match,
@@ -23,9 +21,6 @@ from ai_reviewer.techdebt.history import (
     PayloadFinding,
     Verdict,
 )
-from ai_reviewer.techdebt.scan import Category
-
-KNOWN_CATEGORIES = frozenset(get_args(Category))
 
 
 class ComparisonOutput(BaseModel):
@@ -33,7 +28,6 @@ class ComparisonOutput(BaseModel):
 
     overall: Verdict
     overall_reasoning: str
-    categories: list[CategoryJudgement]
     matches: list[Match]
 
 
@@ -108,7 +102,6 @@ def verify(output: ComparisonOutput, previous: HistoryEntry, current: Payload) -
                 Match(previous_id=finding.id, current_id=None, status="not_rechecked", reasoning="Not matched.")
             )
 
-    categories = [c for c in output.categories if c.category in KNOWN_CATEGORIES]
     if adjusted:
         warnings.append(f"{adjusted} of {len(output.matches)} matches were dropped or downgraded by verification.")
 
@@ -117,7 +110,6 @@ def verify(output: ComparisonOutput, previous: HistoryEntry, current: Payload) -
         previous_date=previous.payload.date,
         overall=output.overall,
         overall_reasoning=output.overall_reasoning,
-        categories=categories,
         matches=matches,
         new_ids=[f.id for f in current.findings if f.id not in used_current],
         warnings=warnings,

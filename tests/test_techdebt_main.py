@@ -8,18 +8,18 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from ai_reviewer.techdebt import __main__ as entry
 from ai_reviewer.techdebt.compare import make_comparer
-from ai_reviewer.techdebt.history import PAYLOAD_MARKER, decode_payload
-from ai_reviewer.techdebt.issues import FAILURE_MARKER
+from ai_reviewer.techdebt.history import decode_payload
+from ai_reviewer.techdebt.issues import MissingLabelError
 from ai_reviewer.techdebt.scan import RepoScan, make_github_client
-from tests.techdebt_support import BOT, FakeGitHub, issue_json, make_payload, pfinding, report_issue
+from tests.techdebt_support import BOT, FakeGitHub, make_payload, pfinding, report_issue
 
 TODAY = "2026-12-10"
 PREVIOUS_DATE = "2026-11-03"
 TOKEN = "ghs_secret_token"
 
 
-def _settings(**kwargs) -> entry.Settings:
-    return entry.Settings(token=TOKEN, repo="o/r", **kwargs)
+def _settings() -> entry.Settings:
+    return entry.Settings(token=TOKEN, repo="o/r")
 
 
 def _scan_output(*paths: str) -> dict:
@@ -55,9 +55,9 @@ def _scanner(output: dict, reads: tuple[str, ...] = (), seen: list | None = None
     return Agent(FunctionModel(respond), output_type=RepoScan, tools=[get_file_contents])
 
 
-def _failing_scanner(exc: Exception) -> Agent:
+def _unused_scanner() -> Agent:
     def respond(messages, info: AgentInfo) -> ModelResponse:
-        raise exc
+        raise AssertionError("scanner must not run")
 
     return Agent(FunctionModel(respond), output_type=RepoScan)
 
@@ -74,7 +74,7 @@ def _comparer(replies: list[str], seen: list | None = None) -> Agent:
 
 
 def _comparison(matches: list[dict]) -> str:
-    return json.dumps({"overall": "better", "overall_reasoning": "why", "categories": [], "matches": matches})
+    return json.dumps({"overall": "better", "overall_reasoning": "why", "matches": matches})
 
 
 def _persisting(prev: str, cur: str) -> dict:
@@ -86,10 +86,10 @@ def _persisting(prev: str, cur: str) -> dict:
     }
 
 
-def _run(github: FakeGitHub, scanner, comparer=None, settings=None) -> int:
+def _run(github: FakeGitHub, scanner, comparer=None) -> int:
     async def go() -> int:
         async with make_github_client(TOKEN, transport=github.transport()) as client:
-            return await entry.execute(settings or _settings(), client, scanner, comparer or _comparer([]), TODAY)
+            return await entry.run_report(_settings(), client, scanner, comparer or _comparer([]), TODAY)
 
     return asyncio.run(go())
 
@@ -142,48 +142,24 @@ def test_a_prior_payload_feeds_the_scan_sample_and_the_comparison_but_not_the_sc
 def test_a_same_day_rerun_is_refused_before_any_scan_or_issue(capsys):
     earlier = report_issue(5, make_payload(TODAY))
     github = FakeGitHub([earlier])
-    assert _run(github, _failing_scanner(AssertionError("scanner must not run"))) == 1
+    assert _run(github, _unused_scanner()) == 1
     assert github.created == []
     assert "already ran" in capsys.readouterr().err
     assert all(r.url.path != "/repos/o/r" for r in github.requests)
 
 
-def test_a_failed_scan_opens_a_failure_issue_without_payload_or_token():
-    github = FakeGitHub()
-    settings = _settings(server_url="https://github.example", run_id="77")
-    exc = RuntimeError(f"boom using {TOKEN} " + "x" * 800)
-    assert _run(github, _failing_scanner(exc), settings=settings) == 1
-    assert len(github.created) == 1
-    created = github.created[0]
-    assert created["title"] == "Tech debt scan failed 2026-12"
-    assert created["labels"] == ["ai-review"]
-    body = created["body"]
-    assert FAILURE_MARKER in body
-    assert PAYLOAD_MARKER not in body
-    assert TOKEN not in body
-    assert "RuntimeError" in body
-    assert "https://github.example/o/r/actions/runs/77" in body
-    assert len(body) < 1_000
-
-
-def test_a_second_failure_comments_on_the_open_failure_issue():
-    existing = issue_json(7, f"{FAILURE_MARKER}\nearlier failure")
-    github = FakeGitHub([existing])
-    assert _run(github, _failing_scanner(RuntimeError("again"))) == 1
-    assert github.created == []
-    assert [number for number, _ in github.comments] == [7]
-
-
-def test_a_failure_issue_that_cannot_be_written_still_exits_non_zero(capsys):
-    github = FakeGitHub()
-    github.fail_issue_creation = True
-    assert _run(github, _failing_scanner(RuntimeError("boom"))) == 1
-    assert "could not write the failure issue" in capsys.readouterr().err
-
-
 def test_an_issue_created_without_the_label_fails_the_run():
     github = FakeGitHub(drop_label=True)
-    assert _run(github, _scanner(_scan_output("src/a.py"), reads=("src/a.py",))) == 1
+    with pytest.raises(MissingLabelError):
+        _run(github, _scanner(_scan_output("src/a.py"), reads=("src/a.py",)))
+
+
+def test_a_failed_scan_raises_and_writes_no_issue():
+    scanner = _unused_scanner()  # raises when the scan starts
+    github = FakeGitHub()
+    with pytest.raises(AssertionError):
+        _run(github, scanner)
+    assert github.created == []
 
 
 def test_a_comparison_with_unknown_ids_is_verified_not_retried():
@@ -197,7 +173,7 @@ def test_a_comparison_with_unknown_ids_is_verified_not_retried():
     assert any("Dropped a match" in w for w in payload.comparison.warnings)
 
 
-def test_a_run_only_reads_and_creates_issues_and_comments():
+def test_a_run_only_reads_and_creates_one_issue():
     github = FakeGitHub([_previous_issue()])
     comparer = _comparer([_comparison([_persisting("T1", "T1")])])
     assert _run(github, _scanner(_scan_output("src/a.py"), reads=("src/a.py",)), comparer) == 0
@@ -207,7 +183,6 @@ def test_a_run_only_reads_and_creates_issues_and_comments():
         ("GET", "/repos/o/r/commits/main"),
         ("GET", "/repos/o/r/issues"),
         ("POST", "/repos/o/r/issues"),
-        ("POST", "/repos/o/r/issues/101/comments"),
     }
 
 
@@ -221,7 +196,7 @@ def test_missing_required_environment_exits(monkeypatch):
 def test_settings_defaults(monkeypatch):
     monkeypatch.setenv("GITHUB_TOKEN", "t")
     monkeypatch.setenv("REPO", "o/r")
-    for name in ("MAX_FILES", "BOT_LOGIN", "GITHUB_SERVER_URL", "GITHUB_RUN_ID"):
+    for name in ("MAX_FILES", "BOT_LOGIN"):
         monkeypatch.delenv(name, raising=False)
     settings = entry.read_settings()
     assert (settings.max_files, settings.bot_login) == (25, BOT)

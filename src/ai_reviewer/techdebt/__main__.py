@@ -15,14 +15,9 @@ from pydantic_ai import Agent
 from ai_reviewer.github_server import get_github_server
 from ai_reviewer.run_report import estimate_cost
 from ai_reviewer.techdebt.compare import apply_first_scanned, compare, make_comparer
-from ai_reviewer.techdebt.history import HISTORY_SCAN_LIMIT, SCHEMA_VERSION, Payload, load_history
-from ai_reviewer.techdebt.issues import (
-    FAILURE_MARKER,
-    create_comment,
-    create_issue,
-    find_open_failure_issue,
-)
-from ai_reviewer.techdebt.render import failure_title, render, report_title
+from ai_reviewer.techdebt.history import SCHEMA_VERSION, Payload, load_history
+from ai_reviewer.techdebt.issues import create_issue
+from ai_reviewer.techdebt.render import render, report_title
 from ai_reviewer.techdebt.scan import (
     DEFAULT_MAX_FILES,
     DEFAULT_MODEL_ID,
@@ -39,7 +34,6 @@ from ai_reviewer.techdebt.scan import (
 from ai_reviewer.tools import get_all_toolsets
 
 DEFAULT_BOT_LOGIN = "gds-idea-ai-reviewer[bot]"
-FAILURE_MESSAGE_CHARS = 500
 
 
 @dataclass
@@ -50,8 +44,6 @@ class Settings:
     repo: str
     max_files: int = DEFAULT_MAX_FILES
     bot_login: str = DEFAULT_BOT_LOGIN
-    server_url: str | None = None
-    run_id: str | None = None
 
 
 def today_utc() -> str:
@@ -83,7 +75,11 @@ async def build_payload(settings: Settings, client: httpx.AsyncClient, scanner: 
 
 
 async def run_report(settings: Settings, client: httpx.AsyncClient, scanner: Agent, comparer: Agent, today: str) -> int:
-    """Do the whole scan-compare-publish run, raising on any failure."""
+    """Do the whole scan-compare-publish run and return the exit code.
+
+    A same-day rerun is refused with 1 and no issue. Any other failure raises, so the process exits
+    non-zero and the scheduled workflow run shows as failed.
+    """
     history = await load_history(client, settings.repo, settings.bot_login)
     if history.previous and history.previous.payload.date == today:
         print(
@@ -110,57 +106,6 @@ async def run_report(settings: Settings, client: httpx.AsyncClient, scanner: Age
     return 0
 
 
-def failure_body(settings: Settings, today: str, exc: Exception) -> str:
-    """Describe a failed run without the token, the payload marker or more than a short message."""
-    message = str(exc).replace(settings.token, "***")[:FAILURE_MESSAGE_CHARS].replace("```", "'''")
-    lines = [
-        FAILURE_MARKER,
-        f"The tech debt scan of {settings.repo} failed on {today} (UTC).",
-        "",
-        f"`{type(exc).__name__}`",
-        "",
-        "```",
-        message,
-        "```",
-    ]
-    if settings.server_url and settings.run_id:
-        lines += ["", f"Run: {settings.server_url}/{settings.repo}/actions/runs/{settings.run_id}"]
-    return "\n".join(lines)
-
-
-async def report_failure(settings: Settings, client: httpx.AsyncClient, today: str, exc: Exception) -> None:
-    """Open a failure issue, or comment on the open one, so a failed monthly run is not silent."""
-    body = failure_body(settings, today, exc)
-    existing = await find_open_failure_issue(client, settings.repo, settings.bot_login, HISTORY_SCAN_LIMIT)
-    if existing is not None:
-        await create_comment(client, settings.repo, existing, body)
-        print(f"Commented on open failure issue #{existing}")
-    else:
-        issue = await create_issue(client, settings.repo, failure_title(today), body)
-        print(f"Created failure issue #{issue['number']}")
-
-
-async def execute(settings: Settings, client: httpx.AsyncClient, scanner: Agent, comparer: Agent, today: str) -> int:
-    """Run the monthly scan and return the process exit code.
-
-    A same-day rerun is refused with exit code 1 and no issue. Any other failure opens (or comments on)
-    a failure issue and still returns a non-zero code, even if the failure issue cannot be written.
-    """
-    try:
-        return await run_report(settings, client, scanner, comparer, today)
-    except Exception as exc:  # noqa: BLE001 - every failure must end in a failure issue and a non-zero exit
-        print(
-            f"Error: tech debt scan failed: {type(exc).__name__}: {str(exc).replace(settings.token, '***')}",
-            file=sys.stderr,
-        )
-        try:
-            await report_failure(settings, client, today, exc)
-        except Exception as report_exc:  # noqa: BLE001
-            message = str(report_exc).replace(settings.token, "***")
-            print(f"Error: could not write the failure issue: {type(report_exc).__name__}: {message}", file=sys.stderr)
-        return 1
-
-
 def read_settings() -> Settings:
     """Read the run's settings from environment variables, exiting with a message if required ones are missing."""
     token = os.environ.get("GITHUB_TOKEN")
@@ -176,8 +121,6 @@ def read_settings() -> Settings:
         repo=repo,
         max_files=int(os.environ.get("MAX_FILES", DEFAULT_MAX_FILES)),
         bot_login=os.environ.get("BOT_LOGIN", DEFAULT_BOT_LOGIN),
-        server_url=os.environ.get("GITHUB_SERVER_URL"),
-        run_id=os.environ.get("GITHUB_RUN_ID"),
     )
 
 
@@ -199,7 +142,7 @@ async def main() -> int:
     scanner = make_scanner(model, toolsets)
     comparer = make_comparer(model)
     async with make_github_client(settings.token) as client:
-        return await execute(settings, client, scanner, comparer, today_utc())
+        return await run_report(settings, client, scanner, comparer, today_utc())
 
 
 if __name__ == "__main__":

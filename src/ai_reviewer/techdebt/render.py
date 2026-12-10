@@ -21,11 +21,6 @@ def report_title(date: str) -> str:
     return f"Tech debt scan {date[:7]}"
 
 
-def failure_title(date: str) -> str:
-    """Title of a failure issue, e.g. ``Tech debt scan failed 2026-12``."""
-    return f"Tech debt scan failed {date[:7]}"
-
-
 def _cell(text: str) -> str:
     return " ".join(text.split()).replace("|", "\\|")
 
@@ -72,9 +67,6 @@ def _comparison_section(payload: Payload) -> str:
         f"New: {len(comparison.new_ids)}, resolved: {statuses['resolved']}, persisting: {statuses['persisting']}, "
         f"not rechecked: {statuses['not_rechecked']}.",
     ]
-    if comparison.categories:
-        lines += ["", "| Category | Verdict | Why |", "|---|---|---|"]
-        lines += [f"| {c.category} | {c.verdict} | {_cell(c.reasoning)} |" for c in comparison.categories]
     oldest = max(
         (f for f in payload.findings if f.first_scanned < payload.date),
         key=lambda f: dt.date.fromisoformat(payload.date) - dt.date.fromisoformat(f.first_scanned),

@@ -85,9 +85,7 @@ class FakeGitHub:
         self.issues = issues or []
         self.requests: list[httpx.Request] = []
         self.created: list[dict] = []
-        self.comments: list[tuple[int, str]] = []
         self.drop_label = drop_label
-        self.fail_issue_creation = False
         self.next_number = 100
 
     def handler(self, request: httpx.Request) -> httpx.Response:
@@ -98,21 +96,13 @@ class FakeGitHub:
         if request.method == "GET" and path.startswith("/repos/o/r/commits/"):
             return httpx.Response(200, json={"sha": "abc1234def"})
         if request.method == "GET" and path == "/repos/o/r/issues":
-            params = request.url.params
-            page, per_page = int(params["page"]), int(params["per_page"])
-            wanted = [i for i in self.issues if params.get("state") != "open" or i.get("state", "open") == "open"]
-            return httpx.Response(200, json=wanted[(page - 1) * per_page : page * per_page])
+            return httpx.Response(200, json=self.issues[: int(request.url.params["per_page"])])
         if request.method == "POST" and path == "/repos/o/r/issues":
-            if self.fail_issue_creation:
-                return httpx.Response(500, json={})
             data = json.loads(request.content)
             self.next_number += 1
             labels = [] if self.drop_label else [{"name": n} for n in data["labels"]]
             self.created.append(data)
             return httpx.Response(201, json={"number": self.next_number, "labels": labels})
-        if request.method == "POST" and path.endswith("/comments"):
-            self.comments.append((int(path.split("/")[-2]), json.loads(request.content)["body"]))
-            return httpx.Response(201, json={})
         return httpx.Response(404, json={})
 
     def transport(self) -> httpx.MockTransport:

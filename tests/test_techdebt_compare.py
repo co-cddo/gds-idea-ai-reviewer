@@ -8,7 +8,7 @@ from ai_reviewer.techdebt.compare import (
     make_comparer,
     verify,
 )
-from ai_reviewer.techdebt.history import CategoryJudgement, HistoryEntry, Match
+from ai_reviewer.techdebt.history import HistoryEntry, Match
 from tests.techdebt_support import make_payload, pfinding
 
 PREV_DATE, CUR_DATE = "2026-11-03", "2026-12-10"
@@ -36,11 +36,10 @@ def _match(prev, cur, status, why="r"):
     )
 
 
-def _output(matches, overall="better", categories=None):
+def _output(matches, overall="better"):
     return ComparisonOutput(
         overall=overall,
         overall_reasoning="why",
-        categories=categories or [CategoryJudgement(category="docstrings", verdict="better", reasoning="x")],
         matches=matches,
     )
 
@@ -102,15 +101,6 @@ def test_resolved_needs_the_file_to_have_been_read_this_time():
     assert result.matches[0].status == "not_rechecked"
 
 
-def test_unknown_categories_are_dropped():
-    cats = [
-        CategoryJudgement(category="docstrings", verdict="worse", reasoning="x"),
-        CategoryJudgement(category="made_up", verdict="better", reasoning="x"),
-    ]
-    result = verify(_output([], categories=cats), _previous(), _current())
-    assert [c.category for c in result.categories] == ["docstrings"]
-
-
 def test_first_scanned_is_carried_over_only_through_verified_matches():
     out = _output([_match("T1", "T1", "persisting"), _match("T2", "T9", "persisting")])
     current = _current(
@@ -145,4 +135,4 @@ def _json(prev_id: str, cur_id: str | None = None, status="resolved") -> str:
     match = {"previous_id": prev_id, "current_id": cur_id, "status": status, "reasoning": "r"}
     import json
 
-    return json.dumps({"overall": "better", "overall_reasoning": "w", "categories": [], "matches": [match]})
+    return json.dumps({"overall": "better", "overall_reasoning": "w", "matches": [match]})

@@ -1,6 +1,6 @@
 from ai_reviewer.techdebt import render as render_module
 from ai_reviewer.techdebt.history import Comparison, Match, decode_payload
-from ai_reviewer.techdebt.render import BODY_BUDGET, failure_title, render, report_title
+from ai_reviewer.techdebt.render import BODY_BUDGET, render, report_title
 from tests.techdebt_support import make_payload, pfinding
 
 
@@ -10,7 +10,6 @@ def _comparison(**kwargs):
         previous_date="2026-11-03",
         overall="worse",
         overall_reasoning="More debt.",
-        categories=[],
         matches=[
             Match(previous_id="2026-11-03/T1", current_id="2026-12-10/T1", status="persisting", reasoning="r"),
             Match(previous_id="2026-11-03/T2", current_id=None, status="resolved", reasoning="r"),
@@ -21,9 +20,8 @@ def _comparison(**kwargs):
     return Comparison(**{**base, **kwargs})
 
 
-def test_titles_use_the_month():
+def test_title_uses_the_month():
     assert report_title("2026-12-10") == "Tech debt scan 2026-12"
-    assert failure_title("2026-12-10") == "Tech debt scan failed 2026-12"
 
 
 def test_first_run_has_no_comparison_section_and_explains_the_date():

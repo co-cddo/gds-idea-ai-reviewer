@@ -8,7 +8,7 @@ from ai_reviewer.techdebt.history import (
     encode_payload,
     load_history,
 )
-from ai_reviewer.techdebt.issues import MissingLabelError, create_issue, find_open_failure_issue
+from ai_reviewer.techdebt.issues import MissingLabelError, create_issue
 from ai_reviewer.techdebt.scan import make_github_client
 from tests.techdebt_support import BOT, FakeGitHub, issue_json, make_payload, pfinding, report_issue
 
@@ -39,14 +39,13 @@ def test_decode_returns_none_without_marker_and_raises_for_a_bad_payload():
         decode_payload(encode_payload(make_payload()).replace('"schema_version":1', '"schema_version":2'))
 
 
-def test_history_ignores_prs_unmarked_other_authors_and_failure_issues():
+def test_history_ignores_prs_unmarked_and_other_authors():
     good = make_payload("2026-11-03")
     github = FakeGitHub(
         [
             report_issue(9, make_payload("2026-11-20"), pull_request=True),
             issue_json(8, "A human wrote this"),
             report_issue(7, make_payload("2026-11-19"), user="someone-else"),
-            issue_json(6, "failure\n<!-- ai-reviewer:techdebt-failure -->"),
             report_issue(5, good),
         ]
     )
@@ -78,18 +77,12 @@ def test_history_uses_only_the_newest_valid_payload():
     assert _load(FakeGitHub(issues)).previous.issue == 100
 
 
-def test_history_pages_through_unrelated_issues_up_to_the_scan_limit():
-    noise = [issue_json(500 - i, "unrelated") for i in range(25)]
-    github = FakeGitHub([*noise, report_issue(7, make_payload("2026-10-03"))])
-    history = _load(github)
-    assert history.previous.issue == 7
-    pages = [r.url.params["page"] for r in github.requests if r.url.path.endswith("/issues")]
-    assert pages == ["1", "2", "3"]
+def test_history_looks_only_at_the_newest_issues_up_to_the_scan_limit():
+    noise = [issue_json(500 - i, "unrelated") for i in range(HISTORY_SCAN_LIMIT - 1)]
+    assert _load(FakeGitHub([*noise, report_issue(7, make_payload("2026-10-03"))])).previous.issue == 7
 
-    far = FakeGitHub(
-        [*[issue_json(900 - i, "unrelated") for i in range(HISTORY_SCAN_LIMIT)], report_issue(7, make_payload())]
-    )
-    assert _load(far).previous is None
+    noise = [issue_json(900 - i, "unrelated") for i in range(HISTORY_SCAN_LIMIT)]
+    assert _load(FakeGitHub([*noise, report_issue(7, make_payload())])).previous is None
 
 
 def test_history_requests_the_review_label_newest_first():
@@ -97,6 +90,7 @@ def test_history_requests_the_review_label_newest_first():
     _load(github)
     params = github.requests[0].url.params
     assert (params["labels"], params["state"], params["direction"]) == ("ai-review", "all", "desc")
+    assert params["per_page"] == str(HISTORY_SCAN_LIMIT)
 
 
 def test_create_issue_fails_loudly_when_the_label_is_dropped():
@@ -108,20 +102,3 @@ def test_create_issue_fails_loudly_when_the_label_is_dropped():
 
     with pytest.raises(MissingLabelError):
         asyncio.run(go())
-
-
-def test_find_open_failure_issue_checks_marker_and_author():
-    marker = "<!-- ai-reviewer:techdebt-failure -->"
-    github = FakeGitHub(
-        [
-            issue_json(4, f"x {marker}", user="someone-else"),
-            issue_json(3, "no marker"),
-            issue_json(2, f"x {marker}"),
-        ]
-    )
-
-    async def go():
-        async with make_github_client("t", github.transport()) as client:
-            return await find_open_failure_issue(client, "o/r", BOT, 30)
-
-    assert asyncio.run(go()) == 2

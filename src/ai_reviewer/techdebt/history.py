@@ -12,7 +12,7 @@ from typing import Literal
 import httpx
 from pydantic import BaseModel, ValidationError
 
-from ai_reviewer.techdebt.issues import REVIEW_LABEL, iter_issues
+from ai_reviewer.techdebt.issues import list_issues
 
 SCHEMA_VERSION = 1
 HISTORY_SCAN_LIMIT = 30
@@ -54,14 +54,6 @@ class Match(BaseModel):
     reasoning: str
 
 
-class CategoryJudgement(BaseModel):
-    """Whether one category got better or worse."""
-
-    category: str
-    verdict: Verdict
-    reasoning: str
-
-
 class Comparison(BaseModel):
     """The verified comparison with the previous scan."""
 
@@ -69,7 +61,6 @@ class Comparison(BaseModel):
     previous_date: str
     overall: Verdict
     overall_reasoning: str
-    categories: list[CategoryJudgement]
     matches: list[Match]
     new_ids: list[str]
     warnings: list[str]
@@ -144,12 +135,12 @@ class History:
 async def load_history(client: httpx.AsyncClient, repo: str, bot_login: str) -> History:
     """Read the previous scan from ``repo``'s issues.
 
-    Looks at no more than ``HISTORY_SCAN_LIMIT`` issues and stops at the first valid payload. Pull
+    Looks at the newest ``HISTORY_SCAN_LIMIT`` issues and stops at the first valid payload. Pull
     requests, issues by anyone but ``bot_login`` and issues with no payload marker are skipped
     silently. An issue with the marker but an unreadable payload is skipped with a warning.
     """
     history = History()
-    async for issue in iter_issues(client, repo, labels=REVIEW_LABEL, state="all", limit=HISTORY_SCAN_LIMIT):
+    for issue in await list_issues(client, repo, HISTORY_SCAN_LIMIT):
         if "pull_request" in issue or (issue.get("user") or {}).get("login") != bot_login:
             continue
         try:
