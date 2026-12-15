@@ -1,0 +1,13 @@
+name: Tech Debt Scan
+
+on:
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  techdebt:
+    uses: co-cddo/gds-idea-workflows-catalogue/.github/workflows/ci_techdebt.yml@main
+    secrets: inherit
