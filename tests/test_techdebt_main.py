@@ -11,7 +11,8 @@ from ai_reviewer.techdebt.compare import make_comparer
 from ai_reviewer.techdebt.history import decode_payload
 from ai_reviewer.techdebt.issues import MissingLabelError
 from ai_reviewer.techdebt.scan import RepoScan, make_github_client
-from tests.techdebt_support import BOT, FakeGitHub, make_payload, pfinding, report_issue
+from ai_reviewer.techdebt.tracked import make_matcher
+from tests.techdebt_support import BOT, FakeGitHub, issue_json, make_payload, pfinding, report_issue
 
 TODAY = "2026-12-10"
 PREVIOUS_DATE = "2026-11-03"
@@ -86,10 +87,29 @@ def _persisting(prev: str, cur: str) -> dict:
     }
 
 
-def _run(github: FakeGitHub, scanner, comparer=None) -> int:
+def _matcher(reply: str | None = None, seen: list | None = None) -> Agent:
+    def respond(messages, info: AgentInfo) -> ModelResponse:
+        if seen is not None:
+            seen.append("\n".join(p.content for m in messages for p in m.parts if isinstance(p, UserPromptPart)))
+        if reply is None:
+            raise RuntimeError("matcher is down")
+        return ModelResponse(parts=[TextPart(reply)])
+
+    return make_matcher(FunctionModel(respond))
+
+
+def _links(*pairs: tuple[str, int]) -> str:
+    return json.dumps(
+        {"links": [{"finding_id": f"{TODAY}/{f}", "issue_number": n, "reasoning": "same"} for f, n in pairs]}
+    )
+
+
+def _run(github: FakeGitHub, scanner, comparer=None, matcher=None) -> int:
     async def go() -> int:
         async with make_github_client(TOKEN, transport=github.transport()) as client:
-            return await entry.run_report(_settings(), client, scanner, comparer or _comparer([]), TODAY)
+            return await entry.run_report(
+                _settings(), client, scanner, comparer or _comparer([]), matcher or _matcher(_links()), TODAY
+            )
 
     return asyncio.run(go())
 
@@ -184,6 +204,61 @@ def test_a_run_only_reads_and_creates_one_issue():
         ("GET", "/repos/o/r/issues"),
         ("POST", "/repos/o/r/issues"),
     }
+
+
+def _human_issue(number: int = 20):
+    return issue_json(number, "Tidy up a.py", user="alice", labels=("tech-debt",), title="Tidy a.py")
+
+
+def test_open_issues_are_matched_and_shown_in_the_report_without_changing_the_payload():
+    github = FakeGitHub(
+        [_previous_issue(), _human_issue(), issue_json(21, "CLOSED-ISSUE-BODY", user="alice", state="closed")]
+    )
+    seen: list = []
+    matcher = _matcher(_links(("T1", 20)), seen)
+    assert (
+        _run(github, _scanner(_scan_output("src/a.py"), reads=("src/a.py",)), _comparer([_comparison([])]), matcher)
+        == 0
+    )
+
+    body = github.created[0]["body"]
+    assert "| Tracked in |" in body and "#20 |" in body
+    assert "1 of 1 findings look already raised" in body
+    assert len(seen) == 1 and "Tidy a.py" in seen[0]
+    assert (
+        "CLOSED-ISSUE-BODY" not in seen[0] and '"number": 5' not in seen[0]
+    )  # no closed issues, no earlier scan reports
+    assert [f.id for f in decode_payload(body).findings] == [f"{TODAY}/T1"]
+
+
+def test_the_matcher_is_not_called_when_there_are_no_open_issues_to_match():
+    seen: list = []
+    github = FakeGitHub()
+    assert _run(github, _scanner(_scan_output("src/a.py"), reads=("src/a.py",)), matcher=_matcher(_links(), seen)) == 0
+    assert seen == []
+    assert "Tracked in" not in github.created[0]["body"]
+
+
+def test_a_failed_matcher_adds_a_notice_and_still_creates_the_report():
+    github = FakeGitHub([_human_issue()])
+    code = _run(github, _scanner(_scan_output("src/a.py"), reads=("src/a.py",)), matcher=_matcher(None))
+    assert code == 0 and len(github.created) == 1
+    body = github.created[0]["body"]
+    assert (
+        "check for existing open issues failed (UnexpectedModelBehavior)" in body
+        or "check for existing open issues failed" in body
+    )
+    assert "Tracked in" not in body
+
+
+def test_a_failed_issue_listing_adds_a_notice_and_still_creates_the_report(monkeypatch):
+    async def broken(client, repo, limit):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(entry, "list_open_issues", broken)
+    github = FakeGitHub()
+    assert _run(github, _scanner(_scan_output("src/a.py"), reads=("src/a.py",))) == 0
+    assert "check for existing open issues failed (RuntimeError)" in github.created[0]["body"]
 
 
 def test_missing_required_environment_exits(monkeypatch):

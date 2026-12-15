@@ -1,4 +1,4 @@
-"""GitHub REST calls for issues. A run only lists issues and creates one."""
+"""GitHub REST calls for issues: list by label (history), list open issues (any label), create one."""
 
 import httpx
 
@@ -17,6 +17,19 @@ async def list_issues(client: httpx.AsyncClient, repo: str, limit: int) -> list[
     response = await client.get(
         f"/repos/{repo}/issues",
         params={"labels": REVIEW_LABEL, "state": "all", "sort": "created", "direction": "desc", "per_page": limit},
+    )
+    response.raise_for_status()
+    return response.json()
+
+
+async def list_open_issues(client: httpx.AsyncClient, repo: str, limit: int) -> list[dict]:
+    """Return the ``limit`` most recently updated open issues, whatever their labels (pull requests included).
+
+    ``limit`` is at most GitHub's page size of 100, so one request is enough.
+    """
+    response = await client.get(
+        f"/repos/{repo}/issues",
+        params={"state": "open", "sort": "updated", "direction": "desc", "per_page": limit},
     )
     response.raise_for_status()
     return response.json()

@@ -67,8 +67,24 @@ def make_payload(
     )
 
 
-def issue_json(number: int, body: str, *, user: str = BOT, pull_request: bool = False, labels=("ai-review",)) -> dict:
-    item = {"number": number, "body": body, "user": {"login": user}, "labels": [{"name": n} for n in labels]}
+def issue_json(
+    number: int,
+    body: str,
+    *,
+    user: str = BOT,
+    pull_request: bool = False,
+    labels=("ai-review",),
+    title: str = "An issue",
+    state: str = "open",
+) -> dict:
+    item = {
+        "number": number,
+        "title": title,
+        "state": state,
+        "body": body,
+        "user": {"login": user},
+        "labels": [{"name": n} for n in labels],
+    }
     if pull_request:
         item["pull_request"] = {}
     return item
@@ -96,7 +112,14 @@ class FakeGitHub:
         if request.method == "GET" and path.startswith("/repos/o/r/commits/"):
             return httpx.Response(200, json={"sha": "abc1234def"})
         if request.method == "GET" and path == "/repos/o/r/issues":
-            return httpx.Response(200, json=self.issues[: int(request.url.params["per_page"])])
+            params = request.url.params
+            issues = [
+                i
+                for i in self.issues
+                if ("state" not in params or params["state"] == "all" or i.get("state", "open") == params["state"])
+                and ("labels" not in params or params["labels"] in [label["name"] for label in i["labels"]])
+            ]
+            return httpx.Response(200, json=issues[: int(params["per_page"])])
         if request.method == "POST" and path == "/repos/o/r/issues":
             data = json.loads(request.content)
             self.next_number += 1

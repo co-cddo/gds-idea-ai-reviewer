@@ -16,7 +16,7 @@ from ai_reviewer.github_server import get_github_server
 from ai_reviewer.run_report import estimate_cost
 from ai_reviewer.techdebt.compare import apply_first_scanned, compare, make_comparer
 from ai_reviewer.techdebt.history import SCHEMA_VERSION, Payload, load_history
-from ai_reviewer.techdebt.issues import create_issue
+from ai_reviewer.techdebt.issues import create_issue, list_open_issues
 from ai_reviewer.techdebt.render import render, report_title
 from ai_reviewer.techdebt.scan import (
     DEFAULT_MAX_FILES,
@@ -31,9 +31,11 @@ from ai_reviewer.techdebt.scan import (
     normalise_scan,
     run_scan,
 )
+from ai_reviewer.techdebt.tracked import TrackedLink, find_tracked, make_matcher
 from ai_reviewer.tools import get_all_toolsets
 
 DEFAULT_BOT_LOGIN = "gds-idea-ai-reviewer[bot]"
+OPEN_ISSUES_LIMIT = 100  # one page: the most recently updated open issues
 
 
 @dataclass
@@ -74,7 +76,24 @@ async def build_payload(settings: Settings, client: httpx.AsyncClient, scanner: 
     return payload, messages
 
 
-async def run_report(settings: Settings, client: httpx.AsyncClient, scanner: Agent, comparer: Agent, today: str) -> int:
+async def existing_issue_links(
+    client: httpx.AsyncClient, repo: str, matcher: Agent, payload: Payload
+) -> tuple[dict[str, list[TrackedLink]], list[str]]:
+    """Find open issues that already raise the scan's findings.
+
+    This check is a courtesy to readers, so a failure never stops the report: it returns no links and a
+    notice for the report to show.
+    """
+    try:
+        raw_issues = await list_open_issues(client, repo, OPEN_ISSUES_LIMIT)
+        return await find_tracked(matcher, payload, raw_issues), []
+    except Exception as error:  # any failure here must leave the report intact
+        return {}, [f"The check for existing open issues failed ({type(error).__name__}), so none are linked."]
+
+
+async def run_report(
+    settings: Settings, client: httpx.AsyncClient, scanner: Agent, comparer: Agent, matcher: Agent, today: str
+) -> int:
     """Do the whole scan-compare-publish run and return the exit code.
 
     A same-day rerun is refused with 1 and no issue. Any other failure raises, so the process exits
@@ -97,7 +116,9 @@ async def run_report(settings: Settings, client: httpx.AsyncClient, scanner: Age
         payload.comparison = await compare(comparer, previous, payload)
         apply_first_scanned(payload, previous.payload)
 
-    issue = await create_issue(client, settings.repo, report_title(today), render(payload, notices=history.warnings))
+    tracked, notices = await existing_issue_links(client, settings.repo, matcher, payload)
+    body = render(payload, notices=[*history.warnings, *notices], tracked=tracked)
+    issue = await create_issue(client, settings.repo, report_title(today), body)
     print(f"Created issue #{issue['number']}: {report_title(today)}")
 
     cost = estimate_cost(messages)
@@ -141,8 +162,9 @@ async def main() -> int:
     toolsets = [get_github_server(settings.token, tools=SCAN_GITHUB_TOOLS), *get_all_toolsets()]
     scanner = make_scanner(model, toolsets)
     comparer = make_comparer(model)
+    matcher = make_matcher(model)
     async with make_github_client(settings.token) as client:
-        return await run_report(settings, client, scanner, comparer, today_utc())
+        return await run_report(settings, client, scanner, comparer, matcher, today_utc())
 
 
 if __name__ == "__main__":
