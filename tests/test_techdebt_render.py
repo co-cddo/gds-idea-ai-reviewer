@@ -94,3 +94,45 @@ def test_no_tracked_findings_leaves_the_table_unchanged():
     for tracked in (None, {}, {"2026-12-10/T1": []}):
         body = render(payload, tracked=tracked)
         assert "Tracked in" not in body and "open issues" not in body
+
+
+def _link(finding_id, number, reasoning):
+    return TrackedLink(finding_id=finding_id, issue_number=number, reasoning=reasoning)
+
+
+def test_tracked_links_are_explained_in_a_section_after_the_table():
+    findings = [pfinding("2026-12-10/T1"), pfinding("2026-12-10/T2")]
+    payload = make_payload("2026-12-10", findings)
+    tracked = {
+        "2026-12-10/T2": [_link("2026-12-10/T2", 15, "Issue says a | b\nis stale."), _link("2026-12-10/T2", 9, "Part.")]
+    }
+    body = render(payload, tracked=tracked)
+    assert "## Already raised in open issues" in body
+    assert "- T2 -> #15: Issue says a \\| b is stale." in body
+    assert "- T2 -> #9: Part." in body
+    assert "T1 ->" not in body
+    assert body.index("| T2 |") < body.index("## Already raised in open issues") < body.index("ai-reviewer")
+    assert decode_payload(body) == payload
+
+
+def test_no_links_means_no_reasoning_section():
+    payload = make_payload("2026-12-10", [pfinding("2026-12-10/T1")])
+    assert "Already raised" not in render(payload)
+    assert "Already raised" not in render(payload, tracked={"2026-12-10/T1": []})
+
+
+def test_an_over_long_reasoning_list_is_left_out_but_the_column_stays(monkeypatch):
+    monkeypatch.setattr(render_module, "TRACKED_SECTION_BUDGET", 100)
+    payload = make_payload("2026-12-10", [pfinding("2026-12-10/T1")])
+    body = render_module.render(payload, tracked={"2026-12-10/T1": [_link("2026-12-10/T1", 4, "r" * 200)]})
+    assert "Already raised" not in body and "| #4 |" in body
+
+
+def test_the_reasoning_section_counts_against_the_body_budget(monkeypatch):
+    monkeypatch.setattr(render_module, "BODY_BUDGET", 40_000)
+    findings = [pfinding(f"2026-12-10/T{i}", summary="word " * 100) for i in range(1, 31)]
+    payload = make_payload("2026-12-10", findings)
+    tracked = {f.id: [_link(f.id, 1, "y" * 300)] for f in findings[:15]}
+    body = render_module.render(payload, tracked=tracked)
+    assert len(body) <= 40_000 and "Already raised" in body and "do not fit here" in body
+    assert decode_payload(body) == payload

@@ -14,6 +14,7 @@ BODY_BUDGET = 60_000  # GitHub's limit is 65,536 characters for an issue body
 
 _SEVERITY_RANK = {"critical": 0, "suggestion": 1, "nit": 2}
 _OMITTED_ROOM = 200  # space kept for the "N more findings" line
+TRACKED_SECTION_BUDGET = 8_000  # past this the reasoning list is left out and only the column stays
 _TABLE_HEADER = "| Id | Severity | Category | Where | Finding | First scanned |\n|---|---|---|---|---|---|\n"
 _TRACKED_HEADER = (
     "| Id | Severity | Category | Where | Finding | First scanned | Tracked in |\n|---|---|---|---|---|---|---|\n"
@@ -58,6 +59,16 @@ def _row(finding: PayloadFinding, payload: Payload, tracked: dict[str, list[Trac
     return row + "\n"
 
 
+def _tracked_section(payload: Payload, tracked: dict[str, list[TrackedLink]]) -> str:
+    """List each link with the model's reasoning, so a reader can judge it. Empty if it would be too long."""
+    lines = ["", "## Already raised in open issues", ""]
+    for finding in _ordered(payload):
+        for link in tracked.get(finding.id, []):
+            lines.append(f"- {finding.id.split('/')[-1]} -> #{link.issue_number}: {_cell(link.reasoning)}")
+    section = "\n".join(lines) + "\n"
+    return section if len(section) <= TRACKED_SECTION_BUDGET else ""
+
+
 def _comparison_section(payload: Payload) -> str:
     comparison = payload.comparison
     if comparison is None:
@@ -97,7 +108,8 @@ def render(
         payload: The scan to show; its encoded form is appended to the body.
         notices: Extra warnings (for example unreadable earlier issues) shown with the comparison's own.
         tracked: Open issues that already raise a finding, by finding id. When any exist, the table gets a
-            "Tracked in" column and a line counts them. Findings stay listed either way.
+            "Tracked in" column, a line counts them, and a section after the table gives the reasoning for
+            each link (left out if longer than ``TRACKED_SECTION_BUDGET``). Findings stay listed either way.
 
     Returns:
         The body, within ``BODY_BUDGET`` unless the fixed text and payload alone exceed it. Findings
@@ -129,10 +141,19 @@ def render(
         tracked_note = f"\n{count} of {total} findings look already raised in open issues (see 'Tracked in').\n"
     findings_heading = f"\n## Findings ({total})\n{total_note}{tracked_note}\n\n"
     table_header = _TRACKED_HEADER if tracked else _TABLE_HEADER
+    tracked_section = _tracked_section(payload, tracked) if tracked else ""
     tail = "\n" + encode_payload(payload) + "\n"
 
     rows = [_row(f, payload, tracked) for f in _ordered(payload)]
-    budget = BODY_BUDGET - len(head_text) - len(findings_heading) - len(table_header) - len(tail) - _OMITTED_ROOM
+    budget = (
+        BODY_BUDGET
+        - len(head_text)
+        - len(findings_heading)
+        - len(table_header)
+        - len(tracked_section)
+        - len(tail)
+        - _OMITTED_ROOM
+    )
     shown, used = [], 0
     for row in rows:
         if used + len(row) > budget:
@@ -147,4 +168,4 @@ def render(
         body += "No findings.\n"
     if len(shown) < len(rows):
         body += f"\n{len(rows) - len(shown)} more findings do not fit here; they are in the hidden payload below.\n"
-    return body + tail
+    return body + tracked_section + tail
