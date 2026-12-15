@@ -20,7 +20,13 @@ WRITE_TOOLS = {
 # Tool names that no longer exist in the upstream GitHub MCP server.
 REMOVED_TOOLS = ("get_pull_request_diff", "get_pull_request", *WRITE_TOOLS)
 
-ACTIVE_PROMPTS = ("agent_prompt.md", "agent_context.md", "techdebt_scan.md", "techdebt_compare.md")
+ACTIVE_PROMPTS = (
+    "agent_prompt.md",
+    "agent_context.md",
+    "techdebt_scan.md",
+    "techdebt_compare.md",
+    "techdebt_issues.md",
+)
 
 
 def _transport():
