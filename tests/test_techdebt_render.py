@@ -1,6 +1,7 @@
 from ai_reviewer.techdebt import render as render_module
 from ai_reviewer.techdebt.history import Comparison, Match, decode_payload
 from ai_reviewer.techdebt.render import BODY_BUDGET, render, report_title
+from ai_reviewer.techdebt.tracked import TrackedLink
 from tests.techdebt_support import make_payload, pfinding
 
 
@@ -67,3 +68,29 @@ def test_a_full_scan_fits_the_body_budget():
     findings = [pfinding(f"2026-12-10/T{i}", summary="x" * 600) for i in range(1, 41)]
     body = render(make_payload("2026-12-10", findings))
     assert len(body) < BODY_BUDGET and "do not fit here" not in body
+
+
+def test_tracked_findings_get_a_column_a_summary_line_and_stay_listed():
+    findings = [pfinding("2026-12-10/T1"), pfinding("2026-12-10/T2"), pfinding("2026-12-10/T3")]
+    payload = make_payload("2026-12-10", findings)
+    tracked = {
+        "2026-12-10/T1": [
+            TrackedLink(finding_id="2026-12-10/T1", issue_number=7, reasoning="r"),
+            TrackedLink(finding_id="2026-12-10/T1", issue_number=9, reasoning="r"),
+        ],
+        "2026-12-10/T2": [],
+    }
+    body = render(payload, tracked=tracked)
+    assert "1 of 3 findings look already raised in open issues" in body
+    assert "| First scanned | Tracked in |" in body
+    rows = {line.split("|")[1].strip(): line for line in body.splitlines() if line.startswith("| T")}
+    assert rows["T1"].endswith("| #7, #9 |")
+    assert rows["T2"].endswith("|  |") and rows["T3"].endswith("|  |")
+    assert decode_payload(body) == payload
+
+
+def test_no_tracked_findings_leaves_the_table_unchanged():
+    payload = make_payload("2026-12-10", [pfinding("2026-12-10/T1")])
+    for tracked in (None, {}, {"2026-12-10/T1": []}):
+        body = render(payload, tracked=tracked)
+        assert "Tracked in" not in body and "open issues" not in body

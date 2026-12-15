@@ -8,12 +8,16 @@ import datetime as dt
 from collections import Counter
 
 from ai_reviewer.techdebt.history import Payload, PayloadFinding, encode_payload
+from ai_reviewer.techdebt.tracked import TrackedLink
 
 BODY_BUDGET = 60_000  # GitHub's limit is 65,536 characters for an issue body
 
 _SEVERITY_RANK = {"critical": 0, "suggestion": 1, "nit": 2}
 _OMITTED_ROOM = 200  # space kept for the "N more findings" line
 _TABLE_HEADER = "| Id | Severity | Category | Where | Finding | First scanned |\n|---|---|---|---|---|---|\n"
+_TRACKED_HEADER = (
+    "| Id | Severity | Category | Where | Finding | First scanned | Tracked in |\n|---|---|---|---|---|---|---|\n"
+)
 
 
 def report_title(date: str) -> str:
@@ -40,15 +44,18 @@ def _ordered(payload: Payload) -> list[PayloadFinding]:
     )
 
 
-def _row(finding: PayloadFinding, payload: Payload) -> str:
+def _row(finding: PayloadFinding, payload: Payload, tracked: dict[str, list[TrackedLink]] | None = None) -> str:
     where = f"`{finding.path}`" if finding.path else "repo-wide"
     state = ""
     if payload.comparison:
         state = " (new)" if finding.id in payload.comparison.new_ids else " (persisting)"
-    return (
+    row = (
         f"| {finding.id.split('/')[-1]} | {finding.severity}{state} | {finding.category} | {where} | "
-        f"{_cell(finding.summary)} | {age_text(finding.first_scanned, payload.date)} |\n"
+        f"{_cell(finding.summary)} | {age_text(finding.first_scanned, payload.date)} |"
     )
+    if tracked is not None:
+        row += " " + ", ".join(f"#{link.issue_number}" for link in tracked.get(finding.id, [])) + " |"
+    return row + "\n"
 
 
 def _comparison_section(payload: Payload) -> str:
@@ -81,12 +88,16 @@ def _comparison_section(payload: Payload) -> str:
     return "\n".join(lines) + "\n"
 
 
-def render(payload: Payload, notices: list[str] | None = None) -> str:
+def render(
+    payload: Payload, notices: list[str] | None = None, tracked: dict[str, list[TrackedLink]] | None = None
+) -> str:
     """Render the issue body.
 
     Args:
         payload: The scan to show; its encoded form is appended to the body.
         notices: Extra warnings (for example unreadable earlier issues) shown with the comparison's own.
+        tracked: Open issues that already raise a finding, by finding id. When any exist, the table gets a
+            "Tracked in" column and a line counts them. Findings stay listed either way.
 
     Returns:
         The body, within ``BODY_BUDGET`` unless the fixed text and payload alone exceed it. Findings
@@ -111,11 +122,17 @@ def render(payload: Payload, notices: list[str] | None = None) -> str:
         total_note = f" {payload.findings_dropped} further findings were cut by the {total}-finding cap."
     else:
         total_note = ""
-    findings_heading = f"\n## Findings ({total})\n{total_note}\n\n"
+    tracked = {fid: links for fid, links in (tracked or {}).items() if links} or None
+    tracked_note = ""
+    if tracked:
+        count = sum(1 for f in payload.findings if f.id in tracked)
+        tracked_note = f"\n{count} of {total} findings look already raised in open issues (see 'Tracked in').\n"
+    findings_heading = f"\n## Findings ({total})\n{total_note}{tracked_note}\n\n"
+    table_header = _TRACKED_HEADER if tracked else _TABLE_HEADER
     tail = "\n" + encode_payload(payload) + "\n"
 
-    rows = [_row(f, payload) for f in _ordered(payload)]
-    budget = BODY_BUDGET - len(head_text) - len(findings_heading) - len(_TABLE_HEADER) - len(tail) - _OMITTED_ROOM
+    rows = [_row(f, payload, tracked) for f in _ordered(payload)]
+    budget = BODY_BUDGET - len(head_text) - len(findings_heading) - len(table_header) - len(tail) - _OMITTED_ROOM
     shown, used = [], 0
     for row in rows:
         if used + len(row) > budget:
@@ -125,7 +142,7 @@ def render(payload: Payload, notices: list[str] | None = None) -> str:
 
     body = head_text + findings_heading
     if shown:
-        body += _TABLE_HEADER + "".join(shown)
+        body += table_header + "".join(shown)
     elif not rows:
         body += "No findings.\n"
     if len(shown) < len(rows):
