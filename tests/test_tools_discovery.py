@@ -44,6 +44,19 @@ def test_guidance_tools_render_a_whole_repo_target_without_pr_number():
             assert "PR #" not in rendered.splitlines()[0], name
 
 
+def test_scan_note_is_added_only_without_pr_number():
+    """Whole-repo renders carry the scan note straight after the Target line; PR renders do not."""
+    from ai_reviewer.tools._tool_template import SCAN_NOTE
+
+    for ts in get_all_toolsets():
+        for name, tool in ts.tools.items():
+            scan = tool.function(None, repository="co-cddo/example")
+            pr = tool.function(None, repository="co-cddo/example", pr_number=42)
+            assert scan.startswith(f"Target: co-cddo/example (whole-repo scan)\n\n{SCAN_NOTE}\n\n"), name
+            assert SCAN_NOTE not in pr, name
+            assert pr.startswith("Target: co-cddo/example / PR #42\n\n"), name
+
+
 def test_every_guidance_tool_renders_its_prompt_template():
     """Every discovered guidance tool's prompt template must render cleanly.
 
